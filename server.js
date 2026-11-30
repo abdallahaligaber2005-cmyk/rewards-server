@@ -11,8 +11,20 @@ function md(u){const t=day();if(!u.m||u.m.day!==t)u.m={day:t,claimed:{},played:0
 function prog(u,id){const m=md(u);return id==='checkin'?1:id.startsWith('ads')?u.count:id==='ludo_play'?m.played:m.won}
 function mview(u){const m=md(u);return{streak:u.streak||0,list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?5+2*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
 let db={users:{},devices:{},tx:{},nonces:{},wd:[]};
-try{db=JSON.parse(fs.readFileSync(DB))}catch(e){}
-const save=()=>fs.writeFileSync(DB,JSON.stringify(db));
+// Persistence: Render free disk is wiped on restart, so the db is mirrored to Upstash Redis (REST) when configured.
+const UP_URL=process.env.UPSTASH_REDIS_REST_URL, UP_TOKEN=process.env.UPSTASH_REDIS_REST_TOKEN, UP_KEY='rewards:db:v1';
+let dirty=false,flushing=null,lastSave=0,lastErr='';
+async function upcmd(cmd){const r=await fetch(UP_URL,{method:'POST',headers:{Authorization:'Bearer '+UP_TOKEN},body:JSON.stringify(cmd)});const j=await r.json();if(j.error)throw new Error(j.error);return j.result}
+async function loadDb(){if(UP_URL&&UP_TOKEN){try{const v=await upcmd(['GET',UP_KEY]);if(v){db=JSON.parse(v);console.log('db loaded from upstash');return}}catch(e){console.log('upstash load failed',e.message);lastErr=e.message;throw e}}
+ try{db=JSON.parse(fs.readFileSync(DB))}catch(e){}}
+async function doFlush(){if(!dirty)return;dirty=false;const now=Date.now();for(const k of Object.keys(db.nonces))if(now-db.nonces[k].at>36e5)delete db.nonces[k];
+ const snap=JSON.stringify(db);try{fs.writeFileSync(DB,snap)}catch(e){}
+ if(UP_URL&&UP_TOKEN){try{await upcmd(['SET',UP_KEY,snap]);lastSave=Date.now();lastErr=''}catch(e){dirty=true;lastErr=e.message;console.log('upstash save failed',e.message)}}}
+const flush=()=>{if(!flushing)flushing=doFlush().finally(()=>{flushing=null});return flushing.then(()=>dirty?doFlush():0)};
+const save=()=>{dirty=true};
+setInterval(()=>{if(dirty)flush()},1500);
+for(const sig of ['SIGTERM','SIGINT'])process.on(sig,async()=>{try{await flush()}catch(e){}process.exit(0)});
+
 const day=()=>new Date().toISOString().slice(0,10);
 const send=(r,c,o)=>{r.writeHead(c,{'content-type':'application/json'});r.end(JSON.stringify(o))};
 // Country comes from the network edge (e.g. Cloudflare CF-IPCountry), never from the client. Client locale is ignored for rewards.
@@ -27,7 +39,8 @@ async function verifySSV(url){const qs=url.split('?')[1]||'';const i=qs.indexOf(
  return crypto.createVerify('SHA256').update(msg).verify(keys[kid],Buffer.from(sig.replace(/-/g,'+').replace(/_/g,'/'),'base64'))}
 function view(u){const t=day();if(u.day!==t){u.day=t;u.count=0}
  return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
-http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
+const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
+ if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
  try{
  if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
   // one account per device: same device always maps to the same user
@@ -65,9 +78,10 @@ http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathnam
   if(!(pts>=MIN_WITHDRAW)||pts>u.points)return send(r,400,{error:'insufficient'});
   if(!['vodafone_cash','instapay'].includes(b.wallet)||!/^01[0-9]{9}$/.test(String(b.number)))return send(r,400,{error:'bad_wallet'});
   if(db.wd.some(w=>w.userId===u.id&&w.status==='pending_review'))return send(r,400,{error:'pending_exists'});
-  u.points-=pts;db.wd.push({id:'w'+crypto.randomBytes(6).toString('hex'),userId:u.id,points:pts,wallet:b.wallet,number:b.number,status:'pending_review',created:new Date().toISOString()});save();return send(r,200,{ok:true})}
+  u.points-=pts;db.wd.push({id:'w'+crypto.randomBytes(6).toString('hex'),userId:u.id,points:pts,wallet:b.wallet,number:b.number,status:'pending_review',created:new Date().toISOString()});save();await flush();return send(r,200,{ok:true})}
  if(p.startsWith('/admin/')){if(!ADMIN_KEY||q.headers['x-admin-key']!==ADMIN_KEY)return send(r,403,{error:'forbidden'});
   if(p==='/admin/withdrawals')return send(r,200,db.wd.filter(w=>w.status==='pending_review'));
   const m=p.match(/^\/admin\/withdrawals\/(\w+)\/(approve|reject)$/);if(m&&q.method==='POST'){const w=db.wd.find(x=>x.id===m[1]);if(!w)return send(r,404,{error:'nf'});
-   w.status=m[2]==='approve'?'approved':'rejected';if(m[2]==='reject')db.users[w.userId].points+=w.points;save();return send(r,200,w)}}
- send(r,404,{error:'nf'})}catch(e){send(r,500,{error:'server'})}}).listen(PORT,()=>console.log('listening',PORT));
+   w.status=m[2]==='approve'?'approved':'rejected';if(m[2]==='reject')db.users[w.userId].points+=w.points;save();await flush();return send(r,200,w)}}
+ send(r,404,{error:'nf'})}catch(e){send(r,500,{error:'server'})}});
+loadDb().then(()=>server.listen(PORT,()=>console.log('listening',PORT,UP_URL?'upstash':'file-only'))).catch(e=>{console.log('fatal: cannot load db',e.message);process.exit(1)});
