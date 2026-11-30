@@ -1,0 +1,70 @@
+// Reward server: zero dependencies (Node 18+). Points, limits and withdrawals live here, never on the phone.
+const http=require('http'),crypto=require('crypto'),fs=require('fs'),https=require('https');
+const PORT=process.env.PORT||8080, ADMIN_KEY=process.env.ADMIN_KEY||'', DB=process.env.DB_FILE||'./db.json';
+const DAILY=+(process.env.DAILY_LIMIT||100), COOLDOWN=+(process.env.COOLDOWN_SEC||30), // DAILY_LIMIT=0 means unlimited
+ MIN_WITHDRAW=500, SSV_ENFORCE=process.env.SSV_ENFORCE!=='0';
+const RATES={EG:10,SA:14,AE:14,KW:14,QA:14,US:20,GB:18}, DEFAULT_RATE=10;
+const LUDO_SECRET=process.env.LUDO_SECRET||'';
+const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:20},{id:'ads15',t:15,pts:50},{id:'ludo_play',t:1,pts:15},{id:'ludo_win',t:1,pts:30}];
+const prevDay=()=>new Date(Date.now()-864e5).toISOString().slice(0,10);
+function md(u){const t=day();if(!u.m||u.m.day!==t)u.m={day:t,claimed:{},played:0,won:0,matches:{}};return u.m}
+function prog(u,id){const m=md(u);return id==='checkin'?1:id.startsWith('ads')?u.count:id==='ludo_play'?m.played:m.won}
+function mview(u){const m=md(u);return{streak:u.streak||0,list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?5+2*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
+let db={users:{},devices:{},tx:{},nonces:{},wd:[]};
+try{db=JSON.parse(fs.readFileSync(DB))}catch(e){}
+const save=()=>fs.writeFileSync(DB,JSON.stringify(db));
+const day=()=>new Date().toISOString().slice(0,10);
+const send=(r,c,o)=>{r.writeHead(c,{'content-type':'application/json'});r.end(JSON.stringify(o))};
+// Country comes from the network edge (e.g. Cloudflare CF-IPCountry), never from the client. Client locale is ignored for rewards.
+const country=q=>String(q.headers['cf-ipcountry']||q.headers['x-country']||'XX').toUpperCase();
+const auth=q=>{const t=(q.headers.authorization||'').replace('Bearer ','');return Object.values(db.users).find(u=>u.token===t)};
+const body=q=>new Promise(r=>{let d='';q.on('data',c=>{d+=c;if(d.length>1e5)q.destroy()});q.on('end',()=>{try{r(JSON.parse(d||'{}'))}catch(e){r({})}})});
+// Google AdMob SSV public keys
+let keys={};const fetchKeys=()=>new Promise(res=>https.get('https://www.gstatic.com/admob/reward/verifier-keys.json',r=>{let d='';r.on('data',c=>d+=c);r.on('end',()=>{try{JSON.parse(d).keys.forEach(k=>keys[k.keyId]=k.pem)}catch(e){}res()})}).on('error',res));
+async function verifySSV(url){const qs=url.split('?')[1]||'';const i=qs.indexOf('&signature=');if(i<0)return false;
+ const msg=qs.slice(0,i),p=new URLSearchParams(qs.slice(i+1)),sig=p.get('signature'),kid=p.get('key_id');
+ if(!keys[kid])await fetchKeys();if(!keys[kid])return false;
+ return crypto.createVerify('SHA256').update(msg).verify(keys[kid],Buffer.from(sig.replace(/-/g,'+').replace(/_/g,'/'),'base64'))}
+function view(u){const t=day();if(u.day!==t){u.day=t;u.count=0}
+ return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
+http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
+ try{
+ if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
+  // one account per device: same device always maps to the same user
+  let id=db.devices[dev];if(!id){id='u'+crypto.randomBytes(8).toString('hex');db.devices[dev]=id;db.users[id]={id,token:crypto.randomBytes(24).toString('hex'),points:0,day:day(),count:0,history:[],country:country(q),created:new Date().toISOString()};}
+  const u=db.users[id];if(country(q)!=='XX')u.country=country(q);save();return send(r,200,{token:u.token})}
+ if(p==='/api/me'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});return send(r,200,view(u))}
+ if(p==='/api/ad/start'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});view(u);
+  if(DAILY>0&&u.count+(u.pending||0)>=DAILY)return send(r,429,{error:'daily_limit'});
+  if(Date.now()-(u.lastAd||0)<COOLDOWN*1000)return send(r,429,{error:'cooldown'});u.lastAd=Date.now();
+  const n=crypto.randomBytes(12).toString('hex');db.nonces[n]={userId:u.id,at:Date.now()};u.pending=(u.pending||0)+1;save();return send(r,200,{userId:u.id,nonce:n})}
+ if(p==='/api/ssv'){ // Google calls this after a rewarded ad is truly completed
+  if(SSV_ENFORCE&&!(await verifySSV(q.url)))return send(r,403,{error:'bad_signature'});
+  const tid=url.searchParams.get('transaction_id'),uid=url.searchParams.get('user_id'),cu=url.searchParams.get('custom_data');
+  if(!tid)return send(r,200,{ok:true}); // Google's verify ping
+  if(db.tx[tid])return send(r,200,{ok:true,dup:true});
+  const n=db.nonces[cu],u=db.users[uid];if(!u||!n||n.userId!==uid)return send(r,200,{ok:false});
+  delete db.nonces[cu];u.pending=Math.max(0,(u.pending||1)-1);view(u);db.tx[tid]=1;
+  if(DAILY>0&&u.count>=DAILY)return send(r,200,{ok:false,error:'daily_limit'});
+  const rate=RATES[u.country]||DEFAULT_RATE;u.count++;u.points+=rate;u.history.unshift({pts:rate,time:new Date().toISOString().slice(0,16).replace('T',' ')});save();return send(r,200,{ok:true})}
+ if(p==='/api/missions/claim'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});view(u);const b=await body(q),m=md(u),x=MISSIONS.find(z=>z.id===b.id);
+  if(!x)return send(r,400,{error:'unknown'});if(m.claimed[x.id])return send(r,400,{error:'already_claimed'});
+  if(prog(u,x.id)<x.t)return send(r,400,{error:'not_done'});
+  let pts=x.pts;if(x.id==='checkin'){u.streak=u.lastCheckin===prevDay()?(u.streak||0)+1:1;u.lastCheckin=day();pts=5+2*Math.min(u.streak,7)}
+  m.claimed[x.id]=1;u.points+=pts;u.history.unshift({pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:x.id});save();return send(r,200,{ok:true,pts})}
+ // Called by the Ludo game SERVER (shared secret), never by the phone. Idempotent per match, capped per day.
+ if(p==='/api/ludo/event'&&q.method==='POST'){if(!LUDO_SECRET||q.headers['x-ludo-secret']!==LUDO_SECRET)return send(r,403,{error:'forbidden'});
+  const b=await body(q),u=db.users[b.userId];if(!u||!b.matchId||!['played','won'].includes(b.event))return send(r,400,{error:'bad'});
+  const m=md(u),k=b.event+':'+b.matchId;if(m.matches[k])return send(r,200,{ok:true,dup:true});
+  if(b.event==='played'&&m.played>=5||b.event==='won'&&m.won>=3)return send(r,200,{ok:false,error:'cap'});
+  m.matches[k]=1;m[b.event==='played'?'played':'won']++;save();return send(r,200,{ok:true})}
+ if(p==='/api/withdraw'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});const b=await body(q);const pts=+b.points;
+  if(!(pts>=MIN_WITHDRAW)||pts>u.points)return send(r,400,{error:'insufficient'});
+  if(!['vodafone_cash','instapay'].includes(b.wallet)||!/^01[0-9]{9}$/.test(String(b.number)))return send(r,400,{error:'bad_wallet'});
+  if(db.wd.some(w=>w.userId===u.id&&w.status==='pending_review'))return send(r,400,{error:'pending_exists'});
+  u.points-=pts;db.wd.push({id:'w'+crypto.randomBytes(6).toString('hex'),userId:u.id,points:pts,wallet:b.wallet,number:b.number,status:'pending_review',created:new Date().toISOString()});save();return send(r,200,{ok:true})}
+ if(p.startsWith('/admin/')){if(!ADMIN_KEY||q.headers['x-admin-key']!==ADMIN_KEY)return send(r,403,{error:'forbidden'});
+  if(p==='/admin/withdrawals')return send(r,200,db.wd.filter(w=>w.status==='pending_review'));
+  const m=p.match(/^\/admin\/withdrawals\/(\w+)\/(approve|reject)$/);if(m&&q.method==='POST'){const w=db.wd.find(x=>x.id===m[1]);if(!w)return send(r,404,{error:'nf'});
+   w.status=m[2]==='approve'?'approved':'rejected';if(m[2]==='reject')db.users[w.userId].points+=w.points;save();return send(r,200,w)}}
+ send(r,404,{error:'nf'})}catch(e){send(r,500,{error:'server'})}}).listen(PORT,()=>console.log('listening',PORT));
