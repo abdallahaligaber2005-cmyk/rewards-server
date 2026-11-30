@@ -52,6 +52,9 @@ http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathnam
   if(prog(u,x.id)<x.t)return send(r,400,{error:'not_done'});
   let pts=x.pts;if(x.id==='checkin'){u.streak=u.lastCheckin===prevDay()?(u.streak||0)+1:1;u.lastCheckin=day();pts=5+2*Math.min(u.streak,7)}
   m.claimed[x.id]=1;u.points+=pts;u.history.unshift({pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:x.id});save();return send(r,200,{ok:true,pts})}
+ // Ticket for the Ludo game: signed with the shared secret, 10 minutes, identifies the rewards user to the Ludo server.
+ if(p==='/api/ludo/ticket'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});if(!LUDO_SECRET)return send(r,503,{error:'off'});
+  const pl=Buffer.from(JSON.stringify({u:u.id,exp:Date.now()+600000})).toString('base64url');return send(r,200,{ticket:pl+'.'+crypto.createHmac('sha256',LUDO_SECRET).update(pl).digest('base64url')})}
  // Called by the Ludo game SERVER (shared secret), never by the phone. Idempotent per match, capped per day.
  if(p==='/api/ludo/event'&&q.method==='POST'){if(!LUDO_SECRET||q.headers['x-ludo-secret']!==LUDO_SECRET)return send(r,403,{error:'forbidden'});
   const b=await body(q),u=db.users[b.userId];if(!u||!b.matchId||!['played','won'].includes(b.event))return send(r,400,{error:'bad'});
