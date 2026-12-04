@@ -154,6 +154,8 @@ footer a{color:var(--ac)}
 </footer>
 </div></html>`;
 const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
+ r.setHeader('Access-Control-Allow-Origin','*');r.setHeader('Access-Control-Allow-Headers','content-type,authorization,x-admin-key');r.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');
+ if(q.method==='OPTIONS'){r.writeHead(204);return r.end()}
  if(p==='/admin'||p==='/admin/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});return r.end(ADMIN_HTML)}
  if(p==='/privacy'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(PRIVACY_HTML)}
  if(p==='/download'||p==='/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(DOWNLOAD_HTML)}
