@@ -10,7 +10,7 @@ const CPX_APP_ID=process.env.CPX_APP_ID||'', CPX_SECRET=process.env.CPX_SECRET||
 const md5=x=>crypto.createHash('md5').update(String(x)).digest('hex');
 const survOn=()=>!!(CPX_APP_ID&&CPX_SECRET);
 const survEarned=u=>Object.values(db.tx).reduce((a,t)=>a+(t&&t.u===u.id&&!t.rev?t.pts:0),0);
-const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:200},{id:'ads15',t:15,pts:500},{id:'ludo_play',t:1,pts:150},{id:'ludo_win',t:1,pts:300}];
+const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:75},{id:'ads15',t:15,pts:225},{id:'ludo_play',t:1,pts:150},{id:'ludo_win',t:1,pts:300}];
 // One-time Ludo achievements. They pay out automatically the moment they are reached, no claim button.
 const ACH=[{id:'ludo_install',pts:500,t:1},{id:'ludo_r1200',pts:1000,t:1200},{id:'ludo_r1400',pts:2500,t:1400}];
 function grant(u,id){const a=ACH.find(z=>z.id===id);if(!a)return 0;u.ach=u.ach||{};if(u.ach[id])return 0;u.ach[id]=Date.now();u.points+=a.pts;u.history.unshift({pts:a.pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:id});return a.pts}
