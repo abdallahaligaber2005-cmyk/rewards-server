@@ -5,6 +5,11 @@ const DAILY=+(process.env.DAILY_LIMIT||100), COOLDOWN=+(process.env.COOLDOWN_SEC
  MIN_WITHDRAW=500, SSV_ENFORCE=process.env.SSV_ENFORCE!=='0';
 const RATES={EG:10,SA:14,AE:14,KW:14,QA:14,US:20,GB:18}, DEFAULT_RATE=10;
 const LUDO_SECRET=process.env.LUDO_SECRET||'';
+// Surveys (CPX Research). Off until both values are set in the server env. The secure hash never leaves the server.
+const CPX_APP_ID=process.env.CPX_APP_ID||'', CPX_SECRET=process.env.CPX_SECRET||'', SURVEY_MAX=+(process.env.SURVEY_MAX_PTS||2000);
+const md5=x=>crypto.createHash('md5').update(String(x)).digest('hex');
+const survOn=()=>!!(CPX_APP_ID&&CPX_SECRET);
+const survEarned=u=>Object.values(db.tx).reduce((a,t)=>a+(t&&t.u===u.id&&!t.rev?t.pts:0),0);
 const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:20},{id:'ads15',t:15,pts:50},{id:'ludo_play',t:1,pts:15},{id:'ludo_win',t:1,pts:30}];
 // One-time Ludo achievements. They pay out automatically the moment they are reached, no claim button.
 const ACH=[{id:'ludo_install',pts:50,t:1},{id:'ludo_r1200',pts:100,t:1200},{id:'ludo_r1400',pts:250,t:1400}];
@@ -42,7 +47,7 @@ async function verifySSV(url){const qs=url.split('?')[1]||'';const i=qs.indexOf(
  if(!keys[kid])await fetchKeys();if(!keys[kid])return false;
  return crypto.createVerify('SHA256').update(msg).verify(keys[kid],Buffer.from(sig.replace(/-/g,'+').replace(/_/g,'/'),'base64'))}
 function view(u){const t=day();if(u.day!==t){u.day=t;u.count=0}
- return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
+ return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),surveys:{enabled:survOn(),earned:survEarned(u)},withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
 const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
  if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
  try{
@@ -83,12 +88,29 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
   const m=md(u),k=b.event+':'+b.matchId;if(m.matches[k])return send(r,200,{ok:true,dup:true});
   if(b.event==='played'&&m.played>=5||b.event==='won'&&m.won>=3)return send(r,200,{ok:false,error:'cap'});
   m.matches[k]=1;m[b.event==='played'?'played':'won']++;save();return send(r,200,{ok:true})}
+
+ // Survey wall URL for this user. ext_user_id is our user id, the hash is computed here.
+ if(p==='/api/survey/url'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});if(!survOn())return send(r,503,{error:'off'});
+  const qs=new URLSearchParams({app_id:CPX_APP_ID,ext_user_id:u.id,secure_hash:md5(u.id+'-'+CPX_SECRET)});return send(r,200,{url:'https://offers.cpx-research.com/index.php?'+qs})}
+ // CPX calls this when a survey is completed (status 1) or reversed (status 2). Hash = md5(trans_id-secret).
+ if(p==='/api/cpx/postback'){if(!survOn())return send(r,503,{error:'off'});const g=k=>url.searchParams.get(k)||'';
+  const tid=g('trans_id'),uid=g('user_id'),st=g('status'),h=(g('secure_hash')||g('hash')).toLowerCase();
+  if(!tid||!h||h!==md5(tid+'-'+CPX_SECRET))return send(r,403,{error:'bad_hash'});
+  const u=db.users[uid];if(!u)return send(r,200,{ok:false,error:'no_user'});const key='cpx:'+tid,old=db.tx[key];
+  if(st==='1'){if(old)return send(r,200,{ok:true,dup:true});const pts=Math.max(0,Math.min(SURVEY_MAX,Math.round(+g('amount_local')||0)));if(!pts)return send(r,200,{ok:false,error:'zero'});
+   db.tx[key]={u:u.id,pts,at:Date.now()};u.points+=pts;u.history.unshift({pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:'survey'});save();await flush();return send(r,200,{ok:true})}
+  if(st==='2'){if(!old||old.rev)return send(r,200,{ok:true,dup:true});old.rev=1;u.points-=old.pts; // can go negative, which blocks withdrawing until earned back
+   u.history.unshift({pts:-old.pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:'survey_rev'});save();await flush();return send(r,200,{ok:true})}
+  return send(r,200,{ok:false,error:'status'})}
  if(p==='/api/withdraw'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});const b=await body(q);const pts=+b.points;
   if(!(pts>=MIN_WITHDRAW)||pts>u.points)return send(r,400,{error:'insufficient'});
   if(!['vodafone_cash','instapay'].includes(b.wallet)||!/^01[0-9]{9}$/.test(String(b.number)))return send(r,400,{error:'bad_wallet'});
   if(db.wd.some(w=>w.userId===u.id&&w.status==='pending_review'))return send(r,400,{error:'pending_exists'});
   u.points-=pts;db.wd.push({id:'w'+crypto.randomBytes(6).toString('hex'),userId:u.id,points:pts,wallet:b.wallet,number:b.number,status:'pending_review',created:new Date().toISOString()});save();await flush();return send(r,200,{ok:true})}
  if(p.startsWith('/admin/')){if(!ADMIN_KEY||q.headers['x-admin-key']!==ADMIN_KEY)return send(r,403,{error:'forbidden'});
+  if(p==='/admin/users'){const tot={};for(const t of Object.values(db.tx))if(t&&t.u&&!t.rev)tot[t.u]=(tot[t.u]||0)+t.pts;
+   const rows=Object.values(db.users).map(u=>({id:u.id,country:u.country,points:u.points,adsToday:u.count||0,surveyPts:tot[u.id]||0,ludoRating:u.ludoRating||0,created:(u.created||'').slice(0,10)})).sort((a,b)=>b.points-a.points);
+   return send(r,200,{count:rows.length,totalSurveyPts:rows.reduce((a,x)=>a+x.surveyPts,0),users:rows})}
   if(p==='/admin/withdrawals')return send(r,200,db.wd.filter(w=>w.status==='pending_review'));
   const m=p.match(/^\/admin\/withdrawals\/(\w+)\/(approve|reject)$/);if(m&&q.method==='POST'){const w=db.wd.find(x=>x.id===m[1]);if(!w)return send(r,404,{error:'nf'});
    w.status=m[2]==='approve'?'approved':'rejected';if(m[2]==='reject')db.users[w.userId].points+=w.points;save();await flush();return send(r,200,w)}}
