@@ -2,23 +2,23 @@
 const http=require('http'),crypto=require('crypto'),fs=require('fs'),https=require('https');
 const PORT=process.env.PORT||8080, ADMIN_KEY=process.env.ADMIN_KEY||'', DB=process.env.DB_FILE||'./db.json';
 const DAILY=+(process.env.DAILY_LIMIT||100), COOLDOWN=+(process.env.COOLDOWN_SEC||30), // DAILY_LIMIT=0 means unlimited
- MIN_WITHDRAW=500, SSV_ENFORCE=process.env.SSV_ENFORCE!=='0';
+ MIN_WITHDRAW=10000, SSV_ENFORCE=process.env.SSV_ENFORCE!=='0';
 const RATES={EG:10,SA:14,AE:14,KW:14,QA:14,US:20,GB:18}, DEFAULT_RATE=10;
 const LUDO_SECRET=process.env.LUDO_SECRET||'';
 // Surveys (CPX Research). Off until both values are set in the server env. The secure hash never leaves the server.
-const CPX_APP_ID=process.env.CPX_APP_ID||'', CPX_SECRET=process.env.CPX_SECRET||'', SURVEY_MAX=+(process.env.SURVEY_MAX_PTS||2000);
+const CPX_APP_ID=process.env.CPX_APP_ID||'', CPX_SECRET=process.env.CPX_SECRET||'', SURVEY_MAX=+(process.env.SURVEY_MAX_PTS||60000), SURVEY_PTS_PER_USD=+(process.env.SURVEY_PTS_PER_USD||18000);
 const md5=x=>crypto.createHash('md5').update(String(x)).digest('hex');
 const survOn=()=>!!(CPX_APP_ID&&CPX_SECRET);
 const survEarned=u=>Object.values(db.tx).reduce((a,t)=>a+(t&&t.u===u.id&&!t.rev?t.pts:0),0);
-const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:20},{id:'ads15',t:15,pts:50},{id:'ludo_play',t:1,pts:15},{id:'ludo_win',t:1,pts:30}];
+const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:200},{id:'ads15',t:15,pts:500},{id:'ludo_play',t:1,pts:150},{id:'ludo_win',t:1,pts:300}];
 // One-time Ludo achievements. They pay out automatically the moment they are reached, no claim button.
-const ACH=[{id:'ludo_install',pts:50,t:1},{id:'ludo_r1200',pts:100,t:1200},{id:'ludo_r1400',pts:250,t:1400}];
+const ACH=[{id:'ludo_install',pts:500,t:1},{id:'ludo_r1200',pts:1000,t:1200},{id:'ludo_r1400',pts:2500,t:1400}];
 function grant(u,id){const a=ACH.find(z=>z.id===id);if(!a)return 0;u.ach=u.ach||{};if(u.ach[id])return 0;u.ach[id]=Date.now();u.points+=a.pts;u.history.unshift({pts:a.pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:id});return a.pts}
 function aview(u){u.ach=u.ach||{};return ACH.map(a=>({id:a.id,reward:a.pts,target:a.t,done:!!u.ach[a.id],progress:a.id==='ludo_install'?(u.ach[a.id]?1:0):Math.min(u.ludoRating||0,a.t),linked:!!u.ludoLinked}))}
 const prevDay=()=>new Date(Date.now()-864e5).toISOString().slice(0,10);
 function md(u){const t=day();if(!u.m||u.m.day!==t)u.m={day:t,claimed:{},played:0,won:0,matches:{}};return u.m}
 function prog(u,id){const m=md(u);return id==='checkin'?1:id.startsWith('ads')?u.count:id==='ludo_play'?m.played:m.won}
-function mview(u){const m=md(u);return{streak:u.streak||0,ach:aview(u),list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?5+2*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
+function mview(u){const m=md(u);return{streak:u.streak||0,ach:aview(u),list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?50+20*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
 let db={users:{},devices:{},tx:{},nonces:{},wd:[]};
 // Persistence: Render free disk is wiped on restart, so the db is mirrored to Upstash Redis (REST) when configured.
 const UP_URL=process.env.UPSTASH_REDIS_REST_URL, UP_TOKEN=process.env.UPSTASH_REDIS_REST_TOKEN, UP_KEY='rewards:db:v1';
@@ -152,7 +152,7 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
  if(p==='/api/missions/claim'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});view(u);const b=await body(q),m=md(u),x=MISSIONS.find(z=>z.id===b.id);
   if(!x)return send(r,400,{error:'unknown'});if(m.claimed[x.id])return send(r,400,{error:'already_claimed'});
   if(prog(u,x.id)<x.t)return send(r,400,{error:'not_done'});
-  let pts=x.pts;if(x.id==='checkin'){u.streak=u.lastCheckin===prevDay()?(u.streak||0)+1:1;u.lastCheckin=day();pts=5+2*Math.min(u.streak,7)}
+  let pts=x.pts;if(x.id==='checkin'){u.streak=u.lastCheckin===prevDay()?(u.streak||0)+1:1;u.lastCheckin=day();pts=50+20*Math.min(u.streak,7)}
   m.claimed[x.id]=1;u.points+=pts;u.history.unshift({pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:x.id});save();return send(r,200,{ok:true,pts})}
  // Ticket for the Ludo game: signed with the shared secret, 10 minutes, identifies the rewards user to the Ludo server.
  if(p==='/api/ludo/ticket'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});if(!LUDO_SECRET)return send(r,503,{error:'off'});
@@ -177,7 +177,7 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
   const tid=g('trans_id'),uid=g('user_id'),st=g('status'),h=(g('secure_hash')||g('hash')).toLowerCase();
   if(!tid||!h||h!==md5(tid+'-'+CPX_SECRET))return send(r,403,{error:'bad_hash'});
   const u=db.users[uid];if(!u)return send(r,200,{ok:false,error:'no_user'});const key='cpx:'+tid,old=db.tx[key];
-  if(st==='1'){if(old)return send(r,200,{ok:true,dup:true});const pts=Math.max(0,Math.min(SURVEY_MAX,Math.round(+g('amount_local')||0)));if(!pts)return send(r,200,{ok:false,error:'zero'});
+  if(st==='1'){if(old)return send(r,200,{ok:true,dup:true});const pts=Math.max(0,Math.min(SURVEY_MAX,Math.round((+g('amount_local')||0)*SURVEY_PTS_PER_USD)));if(!pts)return send(r,200,{ok:false,error:'zero'});
    db.tx[key]={u:u.id,pts,at:Date.now()};u.points+=pts;u.history.unshift({pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:'survey'});save();await flush();return send(r,200,{ok:true})}
   if(st==='2'){if(!old||old.rev)return send(r,200,{ok:true,dup:true});old.rev=1;u.points-=old.pts; // can go negative, which blocks withdrawing until earned back
    u.history.unshift({pts:-old.pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:'survey_rev'});save();await flush();return send(r,200,{ok:true})}
