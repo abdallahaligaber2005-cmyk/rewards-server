@@ -6,10 +6,14 @@ const DAILY=+(process.env.DAILY_LIMIT||100), COOLDOWN=+(process.env.COOLDOWN_SEC
 const RATES={EG:10,SA:14,AE:14,KW:14,QA:14,US:20,GB:18}, DEFAULT_RATE=10;
 const LUDO_SECRET=process.env.LUDO_SECRET||'';
 const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:20},{id:'ads15',t:15,pts:50},{id:'ludo_play',t:1,pts:15},{id:'ludo_win',t:1,pts:30}];
+// One-time Ludo achievements. They pay out automatically the moment they are reached, no claim button.
+const ACH=[{id:'ludo_install',pts:50,t:1},{id:'ludo_r1200',pts:100,t:1200},{id:'ludo_r1400',pts:250,t:1400}];
+function grant(u,id){const a=ACH.find(z=>z.id===id);if(!a)return 0;u.ach=u.ach||{};if(u.ach[id])return 0;u.ach[id]=Date.now();u.points+=a.pts;u.history.unshift({pts:a.pts,time:new Date().toISOString().slice(0,16).replace('T',' '),kind:id});return a.pts}
+function aview(u){u.ach=u.ach||{};return ACH.map(a=>({id:a.id,reward:a.pts,target:a.t,done:!!u.ach[a.id],progress:a.id==='ludo_install'?(u.ach[a.id]?1:0):Math.min(u.ludoRating||0,a.t),linked:!!u.ludoLinked}))}
 const prevDay=()=>new Date(Date.now()-864e5).toISOString().slice(0,10);
 function md(u){const t=day();if(!u.m||u.m.day!==t)u.m={day:t,claimed:{},played:0,won:0,matches:{}};return u.m}
 function prog(u,id){const m=md(u);return id==='checkin'?1:id.startsWith('ads')?u.count:id==='ludo_play'?m.played:m.won}
-function mview(u){const m=md(u);return{streak:u.streak||0,list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?5+2*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
+function mview(u){const m=md(u);return{streak:u.streak||0,ach:aview(u),list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?5+2*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
 let db={users:{},devices:{},tx:{},nonces:{},wd:[]};
 // Persistence: Render free disk is wiped on restart, so the db is mirrored to Upstash Redis (REST) when configured.
 const UP_URL=process.env.UPSTASH_REDIS_REST_URL, UP_TOKEN=process.env.UPSTASH_REDIS_REST_TOKEN, UP_KEY='rewards:db:v1';
@@ -68,9 +72,14 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
  // Ticket for the Ludo game: signed with the shared secret, 10 minutes, identifies the rewards user to the Ludo server.
  if(p==='/api/ludo/ticket'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});if(!LUDO_SECRET)return send(r,503,{error:'off'});
   const pl=Buffer.from(JSON.stringify({u:u.id,exp:Date.now()+600000})).toString('base64url');return send(r,200,{ticket:pl+'.'+crypto.createHmac('sha256',LUDO_SECRET).update(pl).digest('base64url')})}
+ // The rewards app saw Ludo installed on this phone (PackageManager). One account per device, paid once.
+ if(p==='/api/ludo/installed'&&q.method==='POST'){const u=auth(q);if(!u)return send(r,401,{error:'auth'});const pts=grant(u,'ludo_install');save();return send(r,200,{ok:true,pts})}
  // Called by the Ludo game SERVER (shared secret), never by the phone. Idempotent per match, capped per day.
  if(p==='/api/ludo/event'&&q.method==='POST'){if(!LUDO_SECRET||q.headers['x-ludo-secret']!==LUDO_SECRET)return send(r,403,{error:'forbidden'});
-  const b=await body(q),u=db.users[b.userId];if(!u||!b.matchId||!['played','won'].includes(b.event))return send(r,400,{error:'bad'});
+  const b=await body(q),u=db.users[b.userId];
+  if(u&&b.event==='linked'){u.ludoLinked=true;save();return send(r,200,{ok:true})}
+  if(u&&b.event==='rating'){const rt=Math.floor(+b.rating);if(!(rt>=0&&rt<=4000))return send(r,400,{error:'bad'});u.ludoLinked=true;u.ludoRating=Math.max(u.ludoRating||0,rt);const g=[];for(const a of ACH)if(a.id.startsWith('ludo_r')&&u.ludoRating>=a.t){const x=grant(u,a.id);if(x)g.push(a.id)}save();return send(r,200,{ok:true,granted:g})}
+  if(!u||!b.matchId||!['played','won'].includes(b.event))return send(r,400,{error:'bad'});
   const m=md(u),k=b.event+':'+b.matchId;if(m.matches[k])return send(r,200,{ok:true,dup:true});
   if(b.event==='played'&&m.played>=5||b.event==='won'&&m.won>=3)return send(r,200,{ok:false,error:'cap'});
   m.matches[k]=1;m[b.event==='played'?'played':'won']++;save();return send(r,200,{ok:true})}
