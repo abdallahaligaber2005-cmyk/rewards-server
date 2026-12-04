@@ -48,7 +48,16 @@ async function verifySSV(url){const qs=url.split('?')[1]||'';const i=qs.indexOf(
  return crypto.createVerify('SHA256').update(msg).verify(keys[kid],Buffer.from(sig.replace(/-/g,'+').replace(/_/g,'/'),'base64'))}
 function view(u){const t=day();if(u.day!==t){u.day=t;u.count=0}
  return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),surveys:{enabled:survOn(),earned:survEarned(u)},withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
+const ADMIN_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>لوحة الأرباح</title>
+<style>body{font-family:system-ui,Tahoma,sans-serif;background:#0B1020;color:#F2F5FF;margin:0;padding:16px}h1{font-size:20px}input,button{font:inherit;padding:10px;border-radius:10px;border:1px solid #27325A;background:#151C33;color:#F2F5FF}button{background:#00D4A6;color:#06241d;border:0;font-weight:700}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:12px 0}.c{background:#151C33;border:1px solid #27325A;border-radius:12px;padding:10px;text-align:center}.c b{display:block;font-size:20px}.c span{font-size:12px;color:#8D9AC4}
+table{width:100%;border-collapse:collapse;font-size:13px;display:block;overflow-x:auto}td,th{padding:8px 6px;border-bottom:1px solid #27325A;text-align:center;white-space:nowrap}th{color:#8D9AC4}</style>
+<h1>لوحة الأرباح والمستخدمين</h1><div id=lg><input id=k type=password placeholder="مفتاح الأدمن"> <button onclick=go()>دخول</button></div><div id=o></div>
+<script>async function go(){const k=document.getElementById('k').value||sessionStorage.k;sessionStorage.k=k;const r=await fetch('/admin/users',{headers:{'x-admin-key':k}});if(!r.ok){document.getElementById('o').textContent='المفتاح غلط';return}const d=await r.json();document.getElementById('lg').style.display='none';const t=d.totals,e=x=>String(x).replace(/[<>&]/g,'');
+document.getElementById('o').innerHTML='<div class=g>'+[['مستخدمين',d.count],['كل النقط',t.points],['من الإعلانات',t.adPts],['من الاستبيانات',t.surveyPts],['من المهام',t.missionPts],['من لودو',t.ludoPts]].map(a=>'<div class=c><b>'+a[1]+'</b><span>'+a[0]+'</span></div>').join('')+'</div><table><tr><th>المستخدم</th><th>الدولة</th><th>النقط</th><th>إعلانات</th><th>استبيانات</th><th>مهام</th><th>لودو</th><th>تصنيف</th><th>تسجيل</th></tr>'+d.users.map(u=>'<tr><td>'+e(u.id.slice(0,7))+'</td><td>'+e(u.country)+'</td><td>'+u.points+'</td><td>'+u.adPts+'</td><td>'+u.surveyPts+'</td><td>'+u.missionPts+'</td><td>'+u.ludoPts+'</td><td>'+u.ludoRating+'</td><td>'+e(u.created)+'</td></tr>').join('')+'</table>'}
+if(sessionStorage.k)go()</script></html>`;
 const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
+ if(p==='/admin'||p==='/admin/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});return r.end(ADMIN_HTML)}
  if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
  try{
  if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
@@ -108,9 +117,11 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
   if(db.wd.some(w=>w.userId===u.id&&w.status==='pending_review'))return send(r,400,{error:'pending_exists'});
   u.points-=pts;db.wd.push({id:'w'+crypto.randomBytes(6).toString('hex'),userId:u.id,points:pts,wallet:b.wallet,number:b.number,status:'pending_review',created:new Date().toISOString()});save();await flush();return send(r,200,{ok:true})}
  if(p.startsWith('/admin/')){if(!ADMIN_KEY||q.headers['x-admin-key']!==ADMIN_KEY)return send(r,403,{error:'forbidden'});
-  if(p==='/admin/users'){const tot={};for(const t of Object.values(db.tx))if(t&&t.u&&!t.rev)tot[t.u]=(tot[t.u]||0)+t.pts;
-   const rows=Object.values(db.users).map(u=>({id:u.id,country:u.country,points:u.points,adsToday:u.count||0,surveyPts:tot[u.id]||0,ludoRating:u.ludoRating||0,created:(u.created||'').slice(0,10)})).sort((a,b)=>b.points-a.points);
-   return send(r,200,{count:rows.length,totalSurveyPts:rows.reduce((a,x)=>a+x.surveyPts,0),users:rows})}
+  if(p==='/admin/users'){const cat=h=>!h.kind?'ads':h.kind==='survey'||h.kind==='survey_rev'?'surveys':h.kind.startsWith('ludo_')?'ludo':'missions';
+   const rows=Object.values(db.users).map(u=>{const c={ads:0,surveys:0,ludo:0,missions:0};for(const h of u.history)c[cat(h)]+=h.pts;
+    return{id:u.id,country:u.country,points:u.points,adPts:c.ads,surveyPts:c.surveys,ludoPts:c.ludo,missionPts:c.missions,adsToday:u.count||0,ludoRating:u.ludoRating||0,created:(u.created||'').slice(0,10)}}).sort((a,b)=>b.points-a.points);
+   const sum=k=>rows.reduce((a,x)=>a+x[k],0);
+   return send(r,200,{count:rows.length,totals:{points:sum('points'),adPts:sum('adPts'),surveyPts:sum('surveyPts'),ludoPts:sum('ludoPts'),missionPts:sum('missionPts')},users:rows})}
   if(p==='/admin/withdrawals')return send(r,200,db.wd.filter(w=>w.status==='pending_review'));
   const m=p.match(/^\/admin\/withdrawals\/(\w+)\/(approve|reject)$/);if(m&&q.method==='POST'){const w=db.wd.find(x=>x.id===m[1]);if(!w)return send(r,404,{error:'nf'});
    w.status=m[2]==='approve'?'approved':'rejected';if(m[2]==='reject')db.users[w.userId].points+=w.points;save();await flush();return send(r,200,w)}}
