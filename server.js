@@ -10,6 +10,36 @@ const CPX_APP_ID=process.env.CPX_APP_ID||'', CPX_SECRET=process.env.CPX_SECRET||
 const md5=x=>crypto.createHash('md5').update(String(x)).digest('hex');
 const survOn=()=>!!(CPX_APP_ID&&CPX_SECRET);
 const survEarned=u=>Object.values(db.tx).reduce((a,t)=>a+(t&&t.u===u.id&&!t.rev?t.pts:0),0);
+// ---- Accounts: Google sign-in (ID token verified here) + email/password. No paid services, no Firebase SDK in the app.
+const GOOGLE_CLIENT_ID=process.env.GOOGLE_CLIENT_ID||'';
+const hashPw=p=>{const s=crypto.randomBytes(16).toString('hex');return s+':'+crypto.scryptSync(String(p),s,32).toString('hex')};
+const checkPw=(p,h)=>{const a=String(h||'').split(':');if(a.length!==2)return false;try{return crypto.timingSafeEqual(Buffer.from(a[1],'hex'),crypto.scryptSync(String(p),a[0],32))}catch(e){return false}};
+let gk={gAt:0,gKeys:{}};
+async function googleKeys(){if(Date.now()-gk.gAt<36e5&&Object.keys(gk.gKeys).length)return gk.gKeys;
+ const r=await fetch('https://www.googleapis.com/oauth2/v3/certs');const j=await r.json();const out={};
+ for(const k of (j.keys||[])){try{out[k.kid]=crypto.createPublicKey({key:{kty:'RSA',n:k.n,e:k.e},format:'jwk'})}catch(e){}}
+ gk={gAt:Date.now(),gKeys:out};return out}
+async function verifyGoogleId(tok){if(!GOOGLE_CLIENT_ID)return {error:'off'};
+ const parts=String(tok||'').split('.');if(parts.length!==3)return {error:'bad_token'};
+ let head,pl;try{head=JSON.parse(Buffer.from(parts[0],'base64url').toString()||'{}');pl=JSON.parse(Buffer.from(parts[1],'base64url').toString()||'{}')}catch(e){return {error:'bad_token'}}
+ const keys=await googleKeys(),key=keys[head.kid];if(!key)return {error:'bad_key'};
+ const ok=await new Promise(res=>crypto.verify('RSA-SHA256',Buffer.from(parts[0]+'.'+parts[1]),key,Buffer.from(parts[2],'base64url'),(e,v)=>res(!e&&v)));
+ if(!ok)return {error:'bad_sig'};
+ if(pl.aud!==GOOGLE_CLIENT_ID)return {error:'bad_aud'};
+ if(!['https://accounts.google.com','accounts.google.com'].includes(pl.iss))return {error:'bad_iss'};
+ if(!pl.sub||!(pl.exp*1000>Date.now()))return {error:'expired'};
+ return {sub:String(pl.sub),email:String(pl.email||''),name:String(pl.name||'')}}
+function newUser(q){const u={id:'u'+crypto.randomBytes(8).toString('hex'),token:crypto.randomBytes(24).toString('hex'),points:0,day:day(),count:0,history:[],country:q?country(q):'XX',created:new Date().toISOString()};db.users[u.id]=u;return u}
+function mergeInto(from,to){if(!from||!to||from.id===to.id)return 0;const moved=Math.max(0,from.points||0);
+ to.points=(to.points||0)+moved;to.history=(from.history||[]).concat(to.history||[]).slice(0,200);
+ to.ludoLinked=to.ludoLinked||from.ludoLinked;to.ludoRating=Math.max(to.ludoRating||0,from.ludoRating||0);
+ to.ach=Object.assign({},from.ach||{},to.ach||{});
+ for(const w of db.wd)if(w.userId===from.id)w.userId=to.id;
+ for(const d in db.devices)if(db.devices[d]===from.id)db.devices[d]=to.id;
+ from.points=0;from.history=[];from.mergedInto=to.id;return moved}
+function accountFor(key,cur,q){db.ids=db.ids||{};const id=db.ids[key];
+ if(id&&db.users[id]){const U=db.users[id];if(cur&&cur.id!==U.id)mergeInto(cur,U);return U}
+ const U=cur||newUser(q);db.ids[key]=U.id;return U}
 const MISSIONS=[{id:'checkin',t:1,pts:0},{id:'ads5',t:5,pts:75},{id:'ads15',t:15,pts:225},{id:'ludo_play',t:1,pts:150},{id:'ludo_win',t:1,pts:300}];
 // One-time Ludo achievements. They pay out automatically the moment they are reached, no claim button.
 const ACH=[{id:'ludo_install',pts:500,t:1},{id:'ludo_r1200',pts:1000,t:1200},{id:'ludo_r1400',pts:2500,t:1400}];
@@ -19,13 +49,13 @@ const prevDay=()=>new Date(Date.now()-864e5).toISOString().slice(0,10);
 function md(u){const t=day();if(!u.m||u.m.day!==t)u.m={day:t,claimed:{},played:0,won:0,matches:{}};return u.m}
 function prog(u,id){const m=md(u);return id==='checkin'?1:id.startsWith('ads')?u.count:id==='ludo_play'?m.played:m.won}
 function mview(u){const m=md(u);return{streak:u.streak||0,ach:aview(u),list:MISSIONS.map(x=>({id:x.id,target:x.t,progress:Math.min(prog(u,x.id),x.t),claimed:!!m.claimed[x.id],reward:x.id==='checkin'?50+20*Math.min((u.lastCheckin===day()?u.streak:(u.lastCheckin===prevDay()?(u.streak||0)+1:1)),7):x.pts}))}}
-let db={users:{},devices:{},tx:{},nonces:{},wd:[]};
+let db={users:{},devices:{},tx:{},nonces:{},wd:[],ids:{}};
 // Persistence: Render free disk is wiped on restart, so the db is mirrored to Upstash Redis (REST) when configured.
 const UP_URL=process.env.UPSTASH_REDIS_REST_URL, UP_TOKEN=process.env.UPSTASH_REDIS_REST_TOKEN, UP_KEY='rewards:db:v1';
 let dirty=false,flushing=null,lastSave=0,lastErr='';
 async function upcmd(cmd){const r=await fetch(UP_URL,{method:'POST',headers:{Authorization:'Bearer '+UP_TOKEN},body:JSON.stringify(cmd)});const j=await r.json();if(j.error)throw new Error(j.error);return j.result}
-async function loadDb(){if(UP_URL&&UP_TOKEN){try{const v=await upcmd(['GET',UP_KEY]);if(v){db=JSON.parse(v);console.log('db loaded from upstash');return}}catch(e){console.log('upstash load failed',e.message);lastErr=e.message;throw e}}
- try{db=JSON.parse(fs.readFileSync(DB))}catch(e){}}
+async function loadDb(){if(UP_URL&&UP_TOKEN){try{const v=await upcmd(['GET',UP_KEY]);if(v){db=JSON.parse(v);db.ids=db.ids||{};console.log('db loaded from upstash');return}}catch(e){console.log('upstash load failed',e.message);lastErr=e.message;throw e}}
+ try{db=JSON.parse(fs.readFileSync(DB))}catch(e){}db.ids=db.ids||{}}
 async function doFlush(){if(!dirty)return;dirty=false;const now=Date.now();for(const k of Object.keys(db.nonces))if(now-db.nonces[k].at>36e5)delete db.nonces[k];
  const snap=JSON.stringify(db);try{fs.writeFileSync(DB,snap)}catch(e){}
  if(UP_URL&&UP_TOKEN){try{await upcmd(['SET',UP_KEY,snap]);lastSave=Date.now();lastErr=''}catch(e){dirty=true;lastErr=e.message;console.log('upstash save failed',e.message)}}}
@@ -47,7 +77,7 @@ async function verifySSV(url){const qs=url.split('?')[1]||'';const i=qs.indexOf(
  if(!keys[kid])await fetchKeys();if(!keys[kid])return false;
  return crypto.createVerify('SHA256').update(msg).verify(keys[kid],Buffer.from(sig.replace(/-/g,'+').replace(/_/g,'/'),'base64'))}
 function view(u){const t=day();if(u.day!==t){u.day=t;u.count=0}
- return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),surveys:{enabled:survOn(),earned:survEarned(u)},withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
+ return{points:u.points,todayCount:u.count,dailyLimit:DAILY,cooldownSec:COOLDOWN,sinceLastAdSec:u.lastAd?Math.floor((Date.now()-u.lastAd)/1000):999,country:u.country,rate:RATES[u.country]||DEFAULT_RATE,history:u.history.slice(0,50),missions:mview(u),surveys:{enabled:survOn(),earned:survEarned(u)},account:{email:u.email||'',name:u.name||'',provider:u.gsub?'google':u.email?'email':''},withdrawals:db.wd.filter(w=>w.userId===u.id).map(w=>({points:w.points,wallet:w.wallet,status:w.status,created:w.created.slice(0,10)}))}}
 const ADMIN_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>لوحة الأرباح</title>
 <style>body{font-family:system-ui,Tahoma,sans-serif;background:#0B1020;color:#F2F5FF;margin:0;padding:16px}h1{font-size:20px}input,button{font:inherit;padding:10px;border-radius:10px;border:1px solid #27325A;background:#151C33;color:#F2F5FF}button{background:#00D4A6;color:#06241d;border:0;font-weight:700}
 .g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:12px 0}.c{background:#151C33;border:1px solid #27325A;border-radius:12px;padding:10px;text-align:center}.c b{display:block;font-size:20px}.c span{font-size:12px;color:#8D9AC4}
@@ -130,6 +160,23 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
  if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
  if(p==='/app-ads.txt'){r.writeHead(200,{'content-type':'text/plain; charset=utf-8'});return r.end('google.com, pub-2329646225164915, DIRECT, f08c47fec0942fa0\n')}
  try{
+
+ if(p==='/api/auth/google'&&q.method==='POST'){const b=await body(q);const cur=auth(q);
+  const g=await verifyGoogleId(b.idToken);if(g.error)return send(r,400,{error:g.error});
+  const U=accountFor('g:'+g.sub,cur,q);U.gsub=g.sub;if(g.email)U.email=g.email;if(g.name)U.name=g.name;save();await flush();
+  return send(r,200,{token:U.token,account:{email:U.email||'',name:U.name||'',provider:'google'}})}
+ if(p==='/api/auth/email'&&q.method==='POST'){const b=await body(q);const cur=auth(q);
+  const email=String(b.email||'').trim().toLowerCase(),pw=String(b.password||'');
+  if(!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email))return send(r,400,{error:'bad_email'});
+  if(pw.length<6)return send(r,400,{error:'weak_password'});
+  db.ids=db.ids||{};const key='em:'+email,existing=db.ids[key]&&db.users[db.ids[key]];
+  if(b.mode==='signup'){if(existing)return send(r,409,{error:'email_taken'});
+   const U=(cur&&!cur.email&&!cur.gsub)?cur:newUser(q);U.email=email;U.pw=hashPw(pw);db.ids[key]=U.id;save();await flush();
+   return send(r,200,{token:U.token,account:{email,name:U.name||'',provider:'email'}})}
+  if(!existing||!checkPw(pw,existing.pw))return send(r,401,{error:'bad_login'});
+  if(cur&&cur.id!==existing.id)mergeInto(cur,existing);
+  existing.email=email;save();await flush();
+  return send(r,200,{token:existing.token,account:{email,name:existing.name||'',provider:'email'}})}
  if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
   // one account per device: same device always maps to the same user
   let id=db.devices[dev];if(!id){id='u'+crypto.randomBytes(8).toString('hex');db.devices[dev]=id;db.users[id]={id,token:crypto.randomBytes(24).toString('hex'),points:0,day:day(),count:0,history:[],country:country(q),created:new Date().toISOString()};}
