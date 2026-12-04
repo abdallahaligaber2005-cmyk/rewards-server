@@ -130,7 +130,7 @@ footer a{color:var(--ac)}
 <h2>نقاط وجوائز</h2>
 <p>اكسب نقط من مشاهدة الإعلانات والمهام اليومية والاستبيانات، واستبدلها بكروت رصيد ومحافظ فودافون كاش وانستا باي.</p>
 <p class="meta">الحجم: 5 ميجا · أندرويد 7 وأحدث</p>
-<a class="btn" href="https://gofile.io/d/QZSMueYm" rel="noopener">تحميل نقاط وجوائز</a>
+<a class="btn" href="https://gofile.io/d/WV3xSZWR" rel="noopener">تحميل نقاط وجوائز</a>
 <p class="note">النقط بتتحسب على السيرفر، وحساب واحد لكل جهاز.</p>
 </div>
 
