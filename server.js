@@ -56,8 +56,26 @@ table{width:100%;border-collapse:collapse;font-size:13px;display:block;overflow-
 <script>async function go(){const k=document.getElementById('k').value||sessionStorage.k;sessionStorage.k=k;const r=await fetch('/admin/users',{headers:{'x-admin-key':k}});if(!r.ok){document.getElementById('o').textContent='المفتاح غلط';return}const d=await r.json();document.getElementById('lg').style.display='none';const t=d.totals,e=x=>String(x).replace(/[<>&]/g,'');
 document.getElementById('o').innerHTML='<div class=g>'+[['مستخدمين',d.count],['كل النقط',t.points],['من الإعلانات',t.adPts],['من الاستبيانات',t.surveyPts],['من المهام',t.missionPts],['من لودو',t.ludoPts]].map(a=>'<div class=c><b>'+a[1]+'</b><span>'+a[0]+'</span></div>').join('')+'</div><table><tr><th>المستخدم</th><th>الدولة</th><th>النقط</th><th>إعلانات</th><th>استبيانات</th><th>مهام</th><th>لودو</th><th>تصنيف</th><th>تسجيل</th></tr>'+d.users.map(u=>'<tr><td>'+e(u.id.slice(0,7))+'</td><td>'+e(u.country)+'</td><td>'+u.points+'</td><td>'+u.adPts+'</td><td>'+u.surveyPts+'</td><td>'+u.missionPts+'</td><td>'+u.ludoPts+'</td><td>'+u.ludoRating+'</td><td>'+e(u.created)+'</td></tr>').join('')+'</table>'}
 if(sessionStorage.k)go()</script></html>`;
+const PRIVACY_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>سياسة الخصوصية - نقاط وجوائز</title>
+<style>body{font-family:system-ui,Tahoma,sans-serif;max-width:720px;margin:auto;padding:20px;line-height:1.9;color:#222}h1{font-size:22px}h2{font-size:17px;margin-top:22px}</style>
+<h1>سياسة الخصوصية - تطبيق «نقاط وجوائز»</h1><p>آخر تحديث: 4 ديسمبر 2026</p>
+<h2>اللي بنجمعه</h2><p>رقم تعريف مشفّر للجهاز (بنخزّن بصمة مشفّرة مش الرقم الأصلي)، دولتك من عنوان الشبكة، النقط اللي كسبتها، عدد الإعلانات والاستبيانات والمهام اللي خلّصتها. مش بنطلب اسمك ولا رقم تليفونك ولا إيميلك لاستخدام التطبيق. رقم فودافون كاش بيتطلب بس لو طلبت سحب.</p>
+<h2>الإعلانات</h2><p>التطبيق بيعرض إعلانات من Google AdMob، وممكن Google تستخدم معرّف الإعلانات في جهازك. تقدر تتحكم فيه من إعدادات جهازك. سياسة Google: policies.google.com/privacy</p>
+<h2>الاستبيانات</h2><p>الاستبيانات بتقدمها شركة CPX Research وشركاء بحوث السوق. بنبعتلهم رقم مستخدم داخلي عشوائي بس عشان يحسبوا النقط ليك. إجاباتك بتروح للشركة اللي بتعمل الاستبيان حسب سياستها.</p>
+<h2>استخدام البيانات</h2><p>بنستخدمها عشان نحسب نقطك ونمنع الغش (حساب واحد لكل جهاز). مش بنبيع بياناتك.</p>
+<h2>الأطفال</h2><p>التطبيق مش موجّه لأقل من 13 سنة، والاستبيانات لمن عمره 16 سنة أو أكتر.</p>
+<h2>حذف البيانات</h2><p>ابعتلنا على الإيميل تحت وهنحذف حسابك وبياناتك.</p>
+<h2>تواصل</h2><p>abdallahaligaber2005@gmail.com</p>
+<hr dir="ltr"><div dir="ltr"><h1>Privacy Policy - Points and Rewards app</h1><p>Last updated: December 4, 2026</p>
+<p><b>What we collect:</b> a hashed device identifier (not the raw ID), your country from your network address, your points, and counts of ads, surveys and missions you complete. We do not ask for your name, phone number or email to use the app. A Vodafone Cash number is requested only if you ask for a withdrawal.</p>
+<p><b>Ads:</b> the app shows ads from Google AdMob, which may use your device advertising ID. You can control it in your device settings. See policies.google.com/privacy.</p>
+<p><b>Surveys:</b> surveys are provided by CPX Research and market research partners. We send them a random internal user ID so they can credit your points. Your answers go to the company running the survey under its own policy.</p>
+<p><b>Use:</b> to calculate your points and prevent fraud (one account per device). We do not sell your data.</p>
+<p><b>Children:</b> the app is not for children under 13, and surveys are for users 16 and older.</p>
+<p><b>Deletion:</b> email us and we will delete your account and data. <b>Contact:</b> abdallahaligaber2005@gmail.com</p></div></html>`;
 const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
  if(p==='/admin'||p==='/admin/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});return r.end(ADMIN_HTML)}
+ if(p==='/privacy'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(PRIVACY_HTML)}
  if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
  try{
  if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
