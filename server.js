@@ -73,7 +73,7 @@ const PRIVACY_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <p><b>Use:</b> to calculate your points and prevent fraud (one account per device). We do not sell your data.</p>
 <p><b>Children:</b> the app is not for children under 13, and surveys are for users 16 and older.</p>
 <p><b>Deletion:</b> email us and we will delete your account and data. <b>Contact:</b> abdallahaligaber2005@gmail.com</p></div></html>`;
-const DOWNLOAD_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="monetag" content="d004fb3c83d94c064f7ccc0d6b79913a"><meta name="viewport" content="width=device-width,initial-scale=1">
+const DOWNLOAD_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="monetag" content="d004fb3c83d94c064f7ccc0d6b79913a"><script>(function(s){s.dataset.zone='12422701',s.src='https://nap5k.com/tag.min.js'})([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')))</script><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>حمّل التطبيقات - نقاط وجوائز</title>
 <style>
 :root{--bg:#0b1020;--card:#151c33;--ac:#22d3a6;--tx:#e8edf7;--mut:#93a0bd}
@@ -111,9 +111,7 @@ footer a{color:var(--ac)}
 <a class="btn alt" href="https://gofile.io/d/suvcPrb6" rel="noopener">تحميل لودو أونلاين</a>
 </div>
 
-<!-- MONETAG-SLOT -->
-<div class="adslot" id="adslot"></div>
-<!-- /MONETAG-SLOT -->
+
 
 <div class="card">
 <h2>إزاي تنزّل</h2>
