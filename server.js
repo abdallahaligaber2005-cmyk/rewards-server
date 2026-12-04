@@ -128,6 +128,7 @@ const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),
  if(p==='/privacy'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(PRIVACY_HTML)}
  if(p==='/download'||p==='/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(DOWNLOAD_HTML)}
  if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
+ if(p==='/app-ads.txt'){r.writeHead(200,{'content-type':'text/plain; charset=utf-8'});return r.end('google.com, pub-2329646225164915, DIRECT, f08c47fec0942fa0\n')}
  try{
  if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
   // one account per device: same device always maps to the same user
