@@ -73,9 +73,62 @@ const PRIVACY_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <p><b>Use:</b> to calculate your points and prevent fraud (one account per device). We do not sell your data.</p>
 <p><b>Children:</b> the app is not for children under 13, and surveys are for users 16 and older.</p>
 <p><b>Deletion:</b> email us and we will delete your account and data. <b>Contact:</b> abdallahaligaber2005@gmail.com</p></div></html>`;
+const DOWNLOAD_HTML=`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>حمّل التطبيقات - نقاط وجوائز</title>
+<style>
+:root{--bg:#0b1020;--card:#151c33;--ac:#22d3a6;--tx:#e8edf7;--mut:#93a0bd}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,Tahoma,sans-serif;line-height:1.8}
+.wrap{max-width:760px;margin:auto;padding:26px 18px 40px}
+h1{font-size:26px;margin:6px 0 4px}h2{font-size:19px;margin:0 0 6px}
+.sub{color:var(--mut);margin:0 0 22px}
+.card{background:var(--card);border:1px solid #23304f;border-radius:18px;padding:18px;margin-bottom:16px}
+.card p{color:var(--mut);margin:6px 0 14px;font-size:15px}
+.meta{color:var(--mut);font-size:13px;margin:0 0 12px}
+.btn{display:block;text-align:center;background:var(--ac);color:#062018;font-weight:700;text-decoration:none;padding:14px;border-radius:14px;font-size:17px}
+.btn.alt{background:#2b3a63;color:var(--tx)}
+.note{color:var(--mut);font-size:13px;margin-top:10px}
+.adslot{margin:22px 0;min-height:90px}
+footer{color:var(--mut);font-size:13px;border-top:1px solid #23304f;padding-top:16px;margin-top:10px}
+footer a{color:var(--ac)}
+.badge{display:inline-block;background:#1e2a47;color:var(--ac);border-radius:999px;padding:2px 10px;font-size:12px;margin-inline-start:8px}
+</style>
+<div class="wrap">
+<h1>نقاط وجوائز <span class="badge">تحميل مباشر</span></h1>
+<p class="sub">تطبيقات أندرويد من تطوير عبدالله علي. نزّل من هنا مباشرة، من غير متجر.</p>
+
+<div class="card">
+<h2>نقاط وجوائز</h2>
+<p>اكسب نقط من مشاهدة الإعلانات والمهام اليومية والاستبيانات، واستبدلها بكروت رصيد ومحافظ فودافون كاش وانستا باي.</p>
+<p class="meta">الحجم: 5 ميجا · أندرويد 7 وأحدث</p>
+<a class="btn" href="https://gofile.io/d/jd09Tekh" rel="noopener">تحميل نقاط وجوائز</a>
+<p class="note">النقط بتتحسب على السيرفر، وحساب واحد لكل جهاز.</p>
+</div>
+
+<div class="card">
+<h2>لودو أونلاين</h2>
+<p>لعبة لودو أونلاين مع شات وأصدقاء وتصنيف. العب مباريات واكسب نقط في تطبيق نقاط وجوائز.</p>
+<p class="meta">الحجم: 38 ميجا · أندرويد 7 وأحدث</p>
+<a class="btn alt" href="https://gofile.io/d/suvcPrb6" rel="noopener">تحميل لودو أونلاين</a>
+</div>
+
+<!-- MONETAG-SLOT -->
+<div class="adslot" id="adslot"></div>
+<!-- /MONETAG-SLOT -->
+
+<div class="card">
+<h2>إزاي تنزّل</h2>
+<p>1. اضغط زر التحميل واختار التحميل من الصفحة.<br>2. افتح الملف من الإشعارات أو مجلد التنزيلات.<br>3. لو ظهر تحذير «تثبيت من مصدر غير معروف»، اسمح للتطبيق اللي بتستخدمه بالتحميل، وبعدين ارجع واضغط تثبيت.</p>
+</div>
+
+<footer>
+<a href="/privacy">سياسة الخصوصية</a> · للتواصل: abdallahaligaber2005@gmail.com
+<div dir="ltr" style="margin-top:8px">Points &amp; Rewards · Ludo — direct APK downloads</div>
+</footer>
+</div></html>`;
 const server=http.createServer(async(q,r)=>{const url=new URL(q.url,'http://x'),p=url.pathname;
  if(p==='/admin'||p==='/admin/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});return r.end(ADMIN_HTML)}
  if(p==='/privacy'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(PRIVACY_HTML)}
+ if(p==='/download'||p==='/'){r.writeHead(200,{'content-type':'text/html; charset=utf-8'});return r.end(DOWNLOAD_HTML)}
  if(p==='/health')return send(r,200,{ok:true,persist:UP_URL?'upstash':'file',lastSave,saveError:!!lastErr});
  try{
  if(p==='/api/register'&&q.method==='POST'){const b=await body(q);const dev=String(b.deviceId||'');if(!/^[0-9a-f]{64}$/.test(dev))return send(r,400,{error:'bad_device'});
